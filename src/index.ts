@@ -3,6 +3,7 @@ import {
   useMultiFileAuthState,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   normalizeMessageContent,
   WAMessageStubType,
 } from "@whiskeysockets/baileys";
@@ -49,9 +50,40 @@ const adminNumber = config.adminNumber.trim();
 // Lazy month check on startup
 checkMonthRollover(currentMonth());
 
+// Baileys asks the server for one offline batch (100 items) and never again
+// (WhiskeySockets/Baileys#2954). With more than 100 items waiting, the server
+// holds the rest, live messages included: the bot looks connected but hears
+// nothing. Keep asking until the server marks the end of the catch-up.
+function drainOfflineBacklog(sock: ReturnType<typeof makeWASocket>) {
+  let done = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const stop = () => {
+    done = true;
+    clearInterval(timer);
+  };
+  const ask = () =>
+    sock
+      .sendNode({ tag: "ib", attrs: {}, content: [{ tag: "offline_batch", attrs: { count: "100" } }] })
+      .catch(() => {});
+  sock.ws.on("CB:ib,,offline_preview", () => {
+    clearInterval(timer);
+    timer = setInterval(() => (done ? clearInterval(timer) : void ask()), 3_000);
+  });
+  sock.ws.on("CB:ib,,offline", () => {
+    stop();
+    console.log("offline catch-up done");
+  });
+  sock.ev.on("connection.update", ({ connection }) => {
+    if (connection === "close") stop();
+  });
+}
+
 async function connectToWhatsApp() {
   const { state, saveCreds } = await useMultiFileAuthState(config.authDir);
-  const { version } = await fetchLatestBaileysVersion();
+  // WhatsApp rejects clients below its minimum web version with a 405, and the
+  // version Baileys publishes can lag behind it: read the live web version
+  // first, and fall back to Baileys' own
+  const { version } = await fetchLatestWaWebVersion({}).catch(() => fetchLatestBaileysVersion());
 
   const sock = makeWASocket({
     version,
@@ -62,6 +94,7 @@ async function connectToWhatsApp() {
   });
 
   sock.ev.on("creds.update", saveCreds);
+  drainOfflineBacklog(sock);
 
   sock.ev.on("connection.update", async (update) => {
     const { connection, lastDisconnect, qr } = update;
