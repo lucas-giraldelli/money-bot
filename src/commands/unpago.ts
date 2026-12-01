@@ -7,11 +7,11 @@ import {
   getLastWeeklyPayment,
   undoWeeklyPayment,
 } from "../db/index";
-import { fuzzyFindBills } from "../lib/fuzzy";
+import { pickBill } from "../lib/pick";
 import { currentMonth, formatBRL } from "../lib/format";
 import { dueDatesBetween, formatWeeks, DEFAULT_WEEKDAY } from "../lib/weekly";
 
-export async function unpago({ args, send }: CommandContext): Promise<void> {
+export async function unpago({ jid, args, send }: CommandContext): Promise<void> {
   if (!args.trim()) {
     await send("Uso: !unpago <nome da conta>\nEx: !unpago luz");
     return;
@@ -20,21 +20,20 @@ export async function unpago({ args, send }: CommandContext): Promise<void> {
   const month = currentMonth();
   ensureMonthPayments(month);
 
-  const bills = getActiveBills();
-  const matches = fuzzyFindBills(args, bills);
+  const pick = pickBill(`${jid}:unpago`, args, getActiveBills());
 
-  if (matches.length === 0) {
+  if (pick.kind === "none") {
     await send(`Nenhuma conta encontrada para "${args}".`);
     return;
   }
 
-  if (matches.length > 1) {
-    const opts = matches.map((b, i) => `${i + 1}. ${b.name} - ${formatBRL(b.amount)}`).join("\n");
-    await send(`Qual conta?\n${opts}`);
+  if (pick.kind === "many") {
+    const opts = pick.options.map((b, i) => `${i + 1}. ${b.name} - ${formatBRL(b.amount)}`).join("\n");
+    await send(`Qual conta?\n${opts}\n\nDigite !unpago com o número ou o nome exato.`);
     return;
   }
 
-  const bill = matches[0];
+  const bill = pick.bill;
 
   if (bill.frequency === "weekly") {
     const last = getLastWeeklyPayment(bill.id);
